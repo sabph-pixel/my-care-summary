@@ -15,6 +15,10 @@
     textarea { width: 100%; min-height: 6rem; }
     .error { color: #8a1f1f; }
     .muted { color: #444; }
+    .note { background: #f3f6fa; border-left: 4px solid #4a6fa5; padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
+    .med-name { font-weight: 600; }
+    .med-detail { color: #444; font-size: 0.95rem; }
+    #medications-now li, #medications-other li { margin-bottom: 0.4rem; }
     #qr { display: none; margin-top: 0.75rem; }
   </style>
 </head>
@@ -38,8 +42,16 @@
       <ul id="problems"></ul>
       <h2>Allergies</h2>
       <ul id="allergies"></ul>
-      <h2>Medications</h2>
-      <ul id="medications"></ul>
+      <section id="going-home">
+        <h2>Going home: my medications</h2>
+        <p class="note">This list comes from your health record. It may not include every medicine you take. Before you start, stop, or change any medicine, check with your pharmacist or care team.</p>
+        <h3>Active medicines</h3>
+        <p class="muted">Your record lists these orders as active. Ask your care team which ones to keep taking after you go home.</p>
+        <ul id="medications-now"></ul>
+        <h3>Discontinued or paused medicines</h3>
+        <p class="muted">Your record shows these as stopped, finished, cancelled, or on hold. Each one shows its status. They are listed so nothing is hidden.</p>
+        <ul id="medications-other"></ul>
+      </section>
       <h2>Immunizations</h2>
       <ul id="immunizations"></ul>
       <h2>Results</h2>
@@ -91,7 +103,7 @@
         client.patient.read(),
         search(client, "Condition", id),
         search(client, "AllergyIntolerance", id),
-        search(client, "MedicationRequest", id),
+        search(client, "MedicationRequest", id, 200),
         search(client, "Immunization", id),
         search(client, "Observation", id)
       ]).then(function (rows) {
@@ -107,12 +119,22 @@
       });
     }
 
-    function search(client, type, patientId) {
-      return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=20")
+    // Asks the sandbox for one type of record for the signed-in patient.
+    // If the request fails, the list is marked "failed" so the screen can say
+    // "could not load" instead of wrongly saying "none recorded".
+    function search(client, type, patientId, count) {
+      return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=" + (count || 20))
         .then(function (bundle) {
-          return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
+          var items = ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
+          // A "next" link means the server has more records than it sent.
+          items.hasMore = !!(bundle && (bundle.link || []).some(function (link) { return link.relation === "next"; }));
+          return items;
         })
-        .catch(function () { return []; });
+        .catch(function () {
+          var failed = [];
+          failed.failed = true;
+          return failed;
+        });
     }
 
     function showSummary(data) {
@@ -122,31 +144,139 @@
       document.getElementById("identity").textContent = [
         formatName(patient),
         patient.gender || "gender not recorded",
-        patient.birthDate || "birth date not recorded",
+        patient.birthDate ? "born " + formatDate(patient.birthDate) : "birth date not recorded",
         formatAge(patient.birthDate)
       ].join(" · ");
       fillList("problems", data.problems, function (item) { return codeText(item.code); });
-      fillList("allergies", data.allergies, function (item) { return codeText(item.code); });
-      fillList("medications", data.medications, medicationName);
+      fillList("allergies", data.allergies, function (item) { return codeText(item.code); },
+        "No allergy records were found. This does not confirm that you have no allergies. Tell your care team about any allergies you know of.");
+      showMedications(data.medications);
       fillList("immunizations", data.immunizations, function (item) { return codeText(item.vaccineCode); });
       fillList("results", data.results, resultLine);
     }
 
-    function fillList(id, items, label) {
+    function fillList(id, items, label, emptyMessage) {
       var list = document.getElementById(id);
       list.textContent = "";
+      if (items.failed) {
+        addLine(list, "Could not load this section. Sign out and sign in again to retry.");
+        return;
+      }
       if (!items.length) {
-        var empty = document.createElement("li");
-        empty.textContent = "None recorded";
-        list.appendChild(empty);
+        addLine(list, emptyMessage || "No records were found in your record.");
         return;
       }
       items.forEach(function (item) {
-        var li = document.createElement("li");
-        li.textContent = label(item) || "Unnamed";
-        list.appendChild(li);
+        addLine(list, label(item) || "Name not recorded");
       });
+      if (items.hasMore) addLine(list, "Your record has more entries than are shown here.");
     }
+
+    function addLine(list, text) {
+      var li = document.createElement("li");
+      li.textContent = text;
+      list.appendChild(li);
+      return li;
+    }
+
+    // ---- My added feature: "Going home: my medications" ----
+    // The starter app listed every MedicationRequest, including old ones and
+    // repeats. This view uses each MedicationRequest's status to split the list
+    // into medicines taken now ("active") and medicines no longer taken, and
+    // shows each medicine once, using its most recent order.
+    var STATUS_LABELS = {
+      "on-hold": "On hold",
+      "cancelled": "Cancelled",
+      "completed": "Finished",
+      "stopped": "Stopped",
+      "draft": "Not started (draft)",
+      "unknown": "Status unknown"
+    };
+
+    function showMedications(medications) {
+      var nowList = document.getElementById("medications-now");
+      var otherList = document.getElementById("medications-other");
+      nowList.textContent = "";
+      otherList.textContent = "";
+
+      if (medications.failed) {
+        addLine(nowList, "Could not load your medications. Sign out and sign in again to retry.");
+        return;
+      }
+
+      // "entered-in-error" means the order was a mistake, so it is left out.
+      var usable = medications.filter(function (med) { return med.status !== "entered-in-error"; });
+      var now = usable.filter(function (med) { return med.status === "active"; });
+      var other = usable.filter(function (med) { return med.status !== "active"; });
+
+      // A medicine that is active is not repeated in the "no longer take" list.
+      var nowNames = {};
+      now.forEach(function (med) { nowNames[medicationName(med)] = true; });
+      other = other.filter(function (med) { return !nowNames[medicationName(med)]; });
+
+      showMedicationGroup(nowList, now,
+        "Your record does not list any medicines as active. This does not confirm that you take no medicines.");
+      showMedicationGroup(otherList, other, "None listed.");
+
+      if (medications.hasMore) {
+        addLine(nowList, "Your record has more medication entries than this app loaded, so this list may be incomplete.");
+      }
+    }
+
+    function showMedicationGroup(list, meds, emptyMessage) {
+      var named = latestPerName(meds.filter(function (med) { return medicationName(med); }));
+      var unnamed = meds.filter(function (med) { return !medicationName(med); });
+
+      if (!named.length && !unnamed.length) {
+        addLine(list, emptyMessage);
+        return;
+      }
+      named.forEach(function (med) {
+        var li = addLine(list, "");
+        var name = document.createElement("div");
+        name.className = "med-name";
+        name.textContent = medicationName(med);
+        var detail = document.createElement("div");
+        detail.className = "med-detail";
+        detail.textContent = medicationDetail(med);
+        li.appendChild(name);
+        li.appendChild(detail);
+      });
+      if (unnamed.length) {
+        addLine(list, unnamed.length + (unnamed.length === 1 ? " medicine has" : " medicines have")
+          + " no name in your record. Ask your pharmacist or care team what " + (unnamed.length === 1 ? "it is." : "they are."));
+      }
+    }
+
+    // Keeps one entry per medicine name: the one ordered most recently.
+    function latestPerName(meds) {
+      var byName = {};
+      meds.forEach(function (med) {
+        var name = medicationName(med);
+        var kept = byName[name];
+        if (!kept || (med.authoredOn || "") > (kept.authoredOn || "")) byName[name] = med;
+      });
+      return Object.keys(byName).sort(function (a, b) { return a.localeCompare(b); })
+        .map(function (name) { return byName[name]; });
+    }
+
+    function medicationDetail(med) {
+      var parts = [];
+      if (med.status !== "active") parts.push(STATUS_LABELS[med.status] || "Status not recorded");
+      var dosage = (med.dosageInstruction || [])[0];
+      parts.push(dosage && dosage.text ? "How to take: " + dosage.text : "Instructions not recorded. Check your prescription label.");
+      parts.push(med.authoredOn ? "Ordered " + formatDate(med.authoredOn) : "Order date not recorded");
+      return parts.join(" · ");
+    }
+
+    // Turns "2002-07-16" into "Jul 16, 2002".
+    function formatDate(value) {
+      var parts = String(value).slice(0, 10).split("-");
+      if (parts.length < 3) return value;
+      var date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      return date.toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric" });
+    }
+    // ---- End of added feature ----
 
     // SMART Health Link: encrypt the IPS, host it on the public SHL demo API,
     // then put that short manifest URL in the link. Spec:
@@ -272,7 +402,7 @@
     function medicationName(resource) {
       return codeText(resource.medicationCodeableConcept)
         || (resource.medicationReference && resource.medicationReference.display)
-        || "Medication";
+        || "";
     }
 
     function resultLine(resource) {
