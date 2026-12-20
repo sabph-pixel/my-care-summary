@@ -75,6 +75,7 @@
     var params = new URLSearchParams(location.search);
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
     var summary = null;
+    var medicationsById = {};
 
     FHIR.oauth2.ready()
       .then(loadSummary)
@@ -103,7 +104,9 @@
         client.patient.read(),
         search(client, "Condition", id),
         search(client, "AllergyIntolerance", id),
-        search(client, "MedicationRequest", id, 200),
+        // _include asks the server to also send the Medication records that
+        // some orders point to, so the app can show their names.
+        search(client, "MedicationRequest", id, 200, "&_include=MedicationRequest:medication"),
         search(client, "Immunization", id),
         search(client, "Observation", id)
       ]).then(function (rows) {
@@ -122,10 +125,16 @@
     // Asks the sandbox for one type of record for the signed-in patient.
     // If the request fails, the list is marked "failed" so the screen can say
     // "could not load" instead of wrongly saying "none recorded".
-    function search(client, type, patientId, count) {
-      return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=" + (count || 20))
+    function search(client, type, patientId, count, extra) {
+      return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=" + (count || 20) + (extra || ""))
         .then(function (bundle) {
-          var items = ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
+          var all = ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
+          // Keep the records we searched for. Remember any linked Medication
+          // records the server included, by id, so names can be looked up.
+          var items = all.filter(function (resource) { return resource.resourceType === type; });
+          all.forEach(function (resource) {
+            if (resource.resourceType === "Medication") medicationsById[resource.id] = resource;
+          });
           // A "next" link means the server has more records than it sent.
           items.hasMore = !!(bundle && (bundle.link || []).some(function (link) { return link.relation === "next"; }));
           return items;
@@ -399,10 +408,19 @@
       return (coding && (coding.display || coding.code)) || "";
     }
 
+    // A MedicationRequest names its medicine in one of two ways:
+    // 1. directly, in medicationCodeableConcept, or
+    // 2. by pointing to a separate Medication record (medicationReference),
+    //    like an Observation's subject points to a Patient.
     function medicationName(resource) {
-      return codeText(resource.medicationCodeableConcept)
-        || (resource.medicationReference && resource.medicationReference.display)
-        || "";
+      var direct = codeText(resource.medicationCodeableConcept);
+      if (direct) return direct;
+      var ref = resource.medicationReference;
+      if (!ref) return "";
+      if (ref.display) return ref.display;
+      var id = (ref.reference || "").split("/").pop();
+      var linked = medicationsById[id];
+      return (linked && codeText(linked.code)) || "";
     }
 
     function resultLine(resource) {
