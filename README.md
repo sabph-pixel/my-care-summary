@@ -123,6 +123,7 @@ This matters because records are not always cleaned up. In the sandbox data, Alt
 - **Synthetic data:** the app only connects to the SMART Health IT sandbox, which contains synthetic (fake) patients. No real patient data is used in the app, repository, or recording.
 - **Secret protection:** this is a public browser app, so it has **no client secret** and no passwords in the code. The client ID is public by design. The access token is issued at sign-in and held by fhirclient in the browser's session storage; it is never written to the repository or displayed. **Sign out** clears session storage. Tokens are not shown in the demo recording.
 - **Read-only:** the app only requests `.read` scopes and never changes patient data.
+- **AI assistance:** AI (Claude) was used to help write code and documentation. I reviewed and tested all changes in the sandbox and can explain how they work.
 - **Limitations:**
   - "Active" reflects the order status in the record, **not** a prescriber's discharge instructions. The app cannot tell which medicines a patient should continue.
   - It loads up to 200 medication orders and 20 records for other sections, and does not page through more (it shows a warning when more exist).
